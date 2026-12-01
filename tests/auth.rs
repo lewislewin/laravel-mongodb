@@ -1,5 +1,7 @@
 mod support;
 
+use laravel_mongodb::require_mongo;
+
 use laravel::auth::{Auth, Authenticatable, Authenticated, RememberToken};
 use laravel::hash::{Password, PasswordHash};
 use laravel::http::Query;

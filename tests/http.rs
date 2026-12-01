@@ -1,5 +1,7 @@
 mod support;
 
+use laravel_mongodb::require_mongo;
+
 use laravel::http::{Json, StatusCode};
 use laravel::pagination::Paginator;
 use laravel::testing::MakesHttpRequests;

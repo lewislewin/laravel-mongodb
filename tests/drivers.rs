@@ -1,5 +1,7 @@
 mod support;
 
+use laravel_mongodb::require_mongo;
+
 use std::time::Duration;
 
 use laravel::cache::Store;

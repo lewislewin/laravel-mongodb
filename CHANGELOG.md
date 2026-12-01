@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `testing::use_test_database`, `testing::run`, `testing::test_uri`,
+  `testing::unique_database_name` and `require_mongo!`: the harness the crate's own tests use,
+  for applications to test their documents against a throwaway database.
+
 ## 0.1.0
 
 The first release, for `laravel-rust` 0.1.

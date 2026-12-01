@@ -273,8 +273,27 @@ MONGODB_TEST_URI="mongodb://127.0.0.1:27018/?directConnection=true" cargo test
 ```
 
 Without `MONGODB_TEST_URI`, the database tests skip themselves, and the filter tests still run.
-In your own tests, point `MONGODB_DATABASE` at a throwaway name and call
-`laravel_mongodb::testing::drop_database(None)` afterwards.
+
+Your own tests can use the same harness: `testing::use_test_database` points your application at
+a fresh database on `MONGODB_TEST_URI`, and `testing::run` runs a test in its scope and drops the
+database afterwards.
+
+```rust
+use laravel_mongodb::{require_mongo, testing};
+
+#[tokio::test]
+async fn published_posts_are_listed() -> laravel::Result<()> {
+    require_mongo!();
+    let app = testing::use_test_database(app::configure()).unwrap().create();
+
+    testing::run(&app, async || {
+        Post::create().title("Hello").published(true).await?;
+        assert_eq!(Post::query().filter(Post::published.eq(true)).count().await?, 1);
+        Ok(())
+    })
+    .await
+}
+```
 
 ## Notes
 
