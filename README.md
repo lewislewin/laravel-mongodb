@@ -265,6 +265,21 @@ Indexes come from `#[index]`, `#[unique]`, `#[index(desc)]`, `#[index(expire_aft
 `#[document(index("a", "-b"), unique_index(..))]`. Run `mongo:indexes` on deploy, as you would
 `migrate`. Creating them is idempotent.
 
+## Tracing
+
+Every query and write a document or query builder runs opens a `debug` span, which Laravel's
+`opentelemetry` feature exports beside its SQL spans. Each follows OpenTelemetry's database
+conventions:
+
+| Span | Name | Attributes |
+| --- | --- | --- |
+| Each operation | The command and collection, such as `find posts` or `update posts` | `db.system.name` (`mongodb`), `db.namespace` (the database), `db.collection.name`, and `db.operation.name` (`find`, `aggregate`, `distinct`, `insert`, `update`, `delete` or `findAndModify`). Filters and documents are left out |
+| A failed operation | | `error.type`: the server's error code, such as `11000`, also in `db.response.status_code`, or `io`, `server_selection`, `authentication` or `_OTHER`. The error's message, which can quote a value, stays out of the span |
+
+A `find` span covers every batch of a `get()`; for a `cursor()` it covers the first, and later
+batches load as the stream is read. The spans' target is `laravel_mongodb::query`
+(`telemetry::TARGET`). Cache, session and queue drivers don't open spans.
+
 ## Testing
 
 ```sh

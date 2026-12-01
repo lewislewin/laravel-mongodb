@@ -1,6 +1,7 @@
 //! Filters, sorts, and the query builder.
 
 use std::fmt;
+use std::future::IntoFuture as _;
 use std::marker::PhantomData;
 use std::ops::{BitAnd, BitOr, Not};
 
@@ -10,6 +11,7 @@ use laravel::pagination::{Paginator, current_page};
 
 use crate::document::{Document, Field, collection, now_bson};
 use crate::error::{DocumentNotFound, QueryError, Result};
+use crate::telemetry::traced;
 use crate::value::{IntoValue, MongoValue};
 use crate::write::MassUpdate;
 
@@ -346,10 +348,11 @@ impl<D: Document> Query<D> {
         Ok(filter.into_document()?)
     }
 
-    async fn raw_cursor(&self) -> Result<mongodb::Cursor<BsonDocument>> {
-        let filter = self.to_filter()?;
-        let collection = collection::<D>().await?;
-        let mut find = collection.find(filter);
+    fn find_action<'a>(
+        &self,
+        collection: &'a mongodb::Collection<BsonDocument>,
+    ) -> Result<mongodb::action::Find<'a, BsonDocument>> {
+        let mut find = collection.find(self.to_filter()?);
         if !self.sort.is_empty() {
             find = find.sort(self.sort.clone());
         }
@@ -359,7 +362,7 @@ impl<D: Document> Query<D> {
         if let Some(limit) = self.limit {
             find = find.limit(limit);
         }
-        Ok(find.await?)
+        Ok(find)
     }
 
     /// The matching documents as raw BSON.
@@ -368,7 +371,13 @@ impl<D: Document> Query<D> {
     ///
     /// Fails when the query can't run.
     pub async fn get_raw(&self) -> Result<Vec<BsonDocument>> {
-        Ok(self.raw_cursor().await?.try_collect().await?)
+        let collection = collection::<D>().await?;
+        let find = self.find_action(&collection)?;
+        // The span covers every batch, not only the first.
+        traced(&collection, "find", async {
+            find.await?.try_collect().await
+        })
+        .await
     }
 
     /// The matching documents.
@@ -390,7 +399,10 @@ impl<D: Document> Query<D> {
     ///
     /// Fails when the query can't start. Each item fails when its document doesn't fit `D`.
     pub async fn cursor(self) -> Result<impl Stream<Item = Result<D>> + Send + Unpin> {
-        let cursor = self.raw_cursor().await?;
+        let collection = collection::<D>().await?;
+        let find = self.find_action(&collection)?;
+        // The span covers the first batch; later batches load as the stream is read.
+        let cursor = traced(&collection, "find", find.into_future()).await?;
         Ok(cursor.map(|document| D::from_document(document?)))
     }
 
@@ -430,10 +442,9 @@ impl<D: Document> Query<D> {
     ///
     /// Fails when the query can't run.
     pub async fn count(&self) -> Result<u64> {
-        Ok(collection::<D>()
-            .await?
-            .count_documents(self.to_filter()?)
-            .await?)
+        let collection = collection::<D>().await?;
+        let count = collection.count_documents(self.to_filter()?);
+        traced(&collection, "aggregate", count.into_future()).await
     }
 
     /// Whether any document matches.
@@ -442,11 +453,11 @@ impl<D: Document> Query<D> {
     ///
     /// Fails when the query can't run.
     pub async fn exists(&self) -> Result<bool> {
-        let filter = self.to_filter()?;
-        Ok(collection::<D>()
-            .await?
-            .find_one(filter)
-            .projection(doc! { "_id": 1 })
+        let collection = collection::<D>().await?;
+        let find = collection
+            .find_one(self.to_filter()?)
+            .projection(doc! { "_id": 1 });
+        Ok(traced(&collection, "find", find.into_future())
             .await?
             .is_some())
     }
@@ -483,10 +494,9 @@ impl<D: Document> Query<D> {
     ///
     /// Fails when the query can't run or a value doesn't fit `T`.
     pub async fn distinct<T: MongoValue>(&self, field: Field<D, T>) -> Result<Vec<T>> {
-        let values = collection::<D>()
-            .await?
-            .distinct(field.name(), self.to_filter()?)
-            .await?;
+        let collection = collection::<D>().await?;
+        let distinct = collection.distinct(field.name(), self.to_filter()?);
+        let values = traced(&collection, "distinct", distinct.into_future()).await?;
         values.into_iter().map(T::from_bson).collect()
     }
 
@@ -495,8 +505,13 @@ impl<D: Document> Query<D> {
             doc! { "$match": self.to_filter()? },
             doc! { "$group": { "_id": Bson::Null, "value": { accumulator: format!("${field}") } } },
         ];
-        let mut cursor = collection::<D>().await?.aggregate(pipeline).await?;
-        Ok(match cursor.try_next().await? {
+        let collection = collection::<D>().await?;
+        let aggregate = collection.aggregate(pipeline);
+        let first = traced(&collection, "aggregate", async {
+            aggregate.await?.try_next().await
+        })
+        .await?;
+        Ok(match first {
             Some(mut document) => document
                 .remove("value")
                 .filter(|value| *value != Bson::Null),
@@ -579,10 +594,16 @@ impl<D: Document> Query<D> {
         let filter = self.to_filter()?;
         let collection = collection::<D>().await?;
         if let Some(deleted_at) = D::DELETED_AT {
-            let update = doc! { "$set": { deleted_at: now_bson() } };
-            return Ok(collection.update_many(filter, update).await?.modified_count);
+            let update =
+                collection.update_many(filter, doc! { "$set": { deleted_at: now_bson() } });
+            return Ok(traced(&collection, "update", update.into_future())
+                .await?
+                .modified_count);
         }
-        Ok(collection.delete_many(filter).await?.deleted_count)
+        let delete = collection.delete_many(filter);
+        Ok(traced(&collection, "delete", delete.into_future())
+            .await?
+            .deleted_count)
     }
 
     /// Delete the matching documents for good, even with soft deletes.
@@ -591,10 +612,9 @@ impl<D: Document> Query<D> {
     ///
     /// Fails when the query can't run.
     pub async fn force_delete(self) -> Result<u64> {
-        let filter = self.to_filter()?;
-        Ok(collection::<D>()
-            .await?
-            .delete_many(filter)
+        let collection = collection::<D>().await?;
+        let delete = collection.delete_many(self.to_filter()?);
+        Ok(traced(&collection, "delete", delete.into_future())
             .await?
             .deleted_count)
     }
@@ -609,10 +629,9 @@ impl<D: Document> Query<D> {
             return Ok(0);
         };
         let filter = self.only_trashed().to_filter()?;
-        let update = doc! { "$set": { deleted_at: Bson::Null } };
-        Ok(collection::<D>()
-            .await?
-            .update_many(filter, update)
+        let collection = collection::<D>().await?;
+        let update = collection.update_many(filter, doc! { "$set": { deleted_at: Bson::Null } });
+        Ok(traced(&collection, "update", update.into_future())
             .await?
             .modified_count)
     }

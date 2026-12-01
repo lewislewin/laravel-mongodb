@@ -12,6 +12,7 @@ use mongodb::options::ReturnDocument;
 use crate::document::{Document, Field, Key, collection, key_filter, now_bson};
 use crate::error::{DocumentNotFound, Result};
 use crate::query::Query;
+use crate::telemetry::traced;
 use crate::value::{FillValue, IntoValue, MongoValue, Pending};
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -168,7 +169,9 @@ impl<D: Document> Create<D> {
     async fn run(self) -> Result<D> {
         let document = self.build().await?;
         let created = D::from_document(document.clone())?;
-        collection::<D>().await?.insert_one(document).await?;
+        let collection = collection::<D>().await?;
+        let insert = collection.insert_one(document);
+        traced(&collection, "insert", insert.into_future()).await?;
         Ok(created)
     }
 }
@@ -365,10 +368,11 @@ impl<'a, D: Document> Update<'a, D> {
             self.operators.into_update(set)?
         };
         let filter = key_filter::<D>(self.document.key())?;
-        let stored = collection::<D>()
-            .await?
+        let collection = collection::<D>().await?;
+        let update = collection
             .find_one_and_update(filter, update)
-            .return_document(ReturnDocument::After)
+            .return_document(ReturnDocument::After);
+        let stored = traced(&collection, "findAndModify", update.into_future())
             .await?
             .ok_or_else(|| DocumentNotFound::error(D::COLLECTION))?;
         *self.document = D::from_document(stored)?;
@@ -436,9 +440,9 @@ impl<D: Document> MassUpdate<D> {
         }
         let update = self.operators.into_update(set)?;
         let filter = self.query.to_filter()?;
-        Ok(collection::<D>()
-            .await?
-            .update_many(filter, update)
+        let collection = collection::<D>().await?;
+        let update = collection.update_many(filter, update);
+        Ok(traced(&collection, "update", update.into_future())
             .await?
             .modified_count)
     }

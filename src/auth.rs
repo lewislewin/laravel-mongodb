@@ -33,9 +33,12 @@ use bson::{Bson, doc};
 use laravel::auth::{Authenticatable, UserProvider};
 use laravel::hash::PasswordHash;
 
+use std::future::IntoFuture as _;
+
 use crate::document::{Document, collection, key_filter, now_bson};
 use crate::error::Result;
 use crate::query::{Filter, Query};
+use crate::telemetry::traced;
 
 /// A user provider that finds users of document type `U`: by key for sessions, and by their
 /// login field (`email` unless `#[auth(username)]` names another) for logins.
@@ -75,10 +78,9 @@ fn required(field: Option<&'static str>, what: &str, collection: &str) -> Result
 
 async fn set<U: Document>(user: &U, field: &str, value: Bson) -> Result<()> {
     let filter = key_filter::<U>(user.key())?;
-    collection::<U>()
-        .await?
-        .update_one(filter, doc! { "$set": { field: value } })
-        .await?;
+    let collection = collection::<U>().await?;
+    let update = collection.update_one(filter, doc! { "$set": { field: value } });
+    traced(&collection, "update", update.into_future()).await?;
     Ok(())
 }
 
