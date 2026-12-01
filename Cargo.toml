@@ -45,5 +45,6 @@ uuid = { version = "1", features = ["std", "v7", "serde"] }
 ulid = { version = "1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 serde = { version = "1", features = ["derive"] }

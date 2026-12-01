@@ -379,7 +379,10 @@ pub(crate) fn key_filter<D: Document>(key: &D::Key) -> Result<BsonDocument> {
 /// document, so they need no import: `Post::find(id)`, `post.delete()`.
 #[doc(hidden)]
 pub mod ops {
+    use std::future::IntoFuture as _;
+
     use super::*;
+    use crate::telemetry::traced;
 
     pub fn query<D: Document>() -> Query<D> {
         Query::new()
@@ -436,7 +439,9 @@ pub mod ops {
         if documents.is_empty() {
             return Ok(0);
         }
-        let inserted = collection::<D>().await?.insert_many(documents).await?;
+        let collection = collection::<D>().await?;
+        let insert = collection.insert_many(documents);
+        let inserted = traced(&collection, "insert", insert.into_future()).await?;
         Ok(inserted.inserted_ids.len() as u64)
     }
 
@@ -454,7 +459,9 @@ pub mod ops {
     }
 
     pub async fn truncate<D: Document>() -> Result<()> {
-        collection::<D>().await?.delete_many(doc! {}).await?;
+        let collection = collection::<D>().await?;
+        let delete = collection.delete_many(doc! {});
+        traced(&collection, "delete", delete.into_future()).await?;
         Ok(())
     }
 
@@ -462,8 +469,12 @@ pub mod ops {
         pipeline: impl IntoIterator<Item = BsonDocument>,
     ) -> Result<Vec<BsonDocument>> {
         use futures_util::TryStreamExt;
-        let cursor = collection::<D>().await?.aggregate(pipeline).await?;
-        Ok(cursor.try_collect().await?)
+        let collection = collection::<D>().await?;
+        let aggregate = collection.aggregate(pipeline);
+        traced(&collection, "aggregate", async {
+            aggregate.await?.try_collect().await
+        })
+        .await
     }
 
     pub fn update<D: Document>(document: &mut D) -> Update<'_, D> {
@@ -476,11 +487,9 @@ pub mod ops {
             stored.insert(updated_at, now_bson());
         }
         let filter = key_filter::<D>(document.key())?;
-        collection::<D>()
-            .await?
-            .replace_one(filter, stored.clone())
-            .upsert(true)
-            .await?;
+        let collection = collection::<D>().await?;
+        let replace = collection.replace_one(filter, stored.clone()).upsert(true);
+        traced(&collection, "update", replace.into_future()).await?;
         *document = D::from_document(stored)?;
         Ok(())
     }
@@ -489,10 +498,10 @@ pub mod ops {
         let filter = key_filter::<D>(document.key())?;
         let collection = collection::<D>().await?;
         if let Some(deleted_at) = D::DELETED_AT {
-            let found = collection
+            let update = collection
                 .find_one_and_update(filter, doc! { "$set": { deleted_at: now_bson() } })
-                .return_document(mongodb::options::ReturnDocument::After)
-                .await?;
+                .return_document(mongodb::options::ReturnDocument::After);
+            let found = traced(&collection, "findAndModify", update.into_future()).await?;
             return match found {
                 Some(found) => {
                     *document = D::from_document(found)?;
@@ -501,14 +510,18 @@ pub mod ops {
                 None => Ok(false),
             };
         }
-        Ok(collection.delete_one(filter).await?.deleted_count > 0)
+        let delete = collection.delete_one(filter);
+        Ok(traced(&collection, "delete", delete.into_future())
+            .await?
+            .deleted_count
+            > 0)
     }
 
     pub async fn force_delete<D: Document>(document: &D) -> Result<bool> {
         let filter = key_filter::<D>(document.key())?;
-        Ok(collection::<D>()
-            .await?
-            .delete_one(filter)
+        let collection = collection::<D>().await?;
+        let delete = collection.delete_one(filter);
+        Ok(traced(&collection, "delete", delete.into_future())
             .await?
             .deleted_count
             > 0)
@@ -519,11 +532,11 @@ pub mod ops {
             return Ok(false);
         };
         let filter = key_filter::<D>(document.key())?;
-        let found = collection::<D>()
-            .await?
+        let collection = collection::<D>().await?;
+        let update = collection
             .find_one_and_update(filter, doc! { "$set": { deleted_at: Bson::Null } })
-            .return_document(mongodb::options::ReturnDocument::After)
-            .await?;
+            .return_document(mongodb::options::ReturnDocument::After);
+        let found = traced(&collection, "findAndModify", update.into_future()).await?;
         match found {
             Some(found) => {
                 *document = D::from_document(found)?;

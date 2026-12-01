@@ -77,6 +77,7 @@ pub mod relations;
 mod route;
 pub mod serde_helpers;
 pub mod session;
+pub mod telemetry;
 pub mod testing;
 pub mod validation;
 pub mod value;

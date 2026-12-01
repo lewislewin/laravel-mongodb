@@ -1,5 +1,7 @@
 mod support;
 
+use laravel_mongodb::require_mongo;
+
 use futures_util::TryStreamExt;
 use laravel::hash::PasswordHash;
 use laravel::time::Timestamp;
