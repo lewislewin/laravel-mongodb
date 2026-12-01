@@ -1,0 +1,24 @@
+# Changelog
+
+## 0.1.0
+
+The first release, for `laravel-rust` 0.1.
+
+- `#[document]`: typed fields, BSON conversion, CRUD, timestamps, soft deletes, generated
+  `ObjectId`/UUID v7/ULID keys, route model binding (`{post}` and `{post:slug}`), JSON
+  serialization with hex object IDs and hidden password hashes, and index declarations.
+- `#[document(embedded)]` documents, queried by path with `Field::at`.
+- A typed query builder: comparisons, `like`, regexes, list operators, `&`/`|`/`!`, sorting,
+  `paginate` (Laravel's pagination JSON), `count`/`exists`/`sum`/`avg`/`min`/`max`/`distinct`/
+  `pluck`, streaming cursors, mass updates and deletes.
+- Atomic updates with `$set`, `$inc`, `$unset`, `$push`, `$pull`, and `$addToSet`.
+- Relations: `has_many`, `belongs_to`, `belongs_to_many`, and eager loading with `with_one` and
+  `with_many`.
+- `#[derive(Fill)]` for creating and updating documents from validated forms, with password
+  hashing, `Sometimes` fields, and hex strings filling `ObjectId` fields.
+- `Unique` and `Exists` validation rules.
+- `MongoUsers`, a user provider for Laravel's authentication.
+- `mongodb` cache store (with locks and compare-and-swap for rate limiting), session driver, and
+  queue driver (with its own failed jobs).
+- `mongo:ping`, `mongo:indexes`, `mongo:failed`, `mongo:retry`, `mongo:forget`, and `mongo:flush`.
+- `serde_value!` to store any serde type as a first-class field value.

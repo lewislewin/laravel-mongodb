@@ -1,0 +1,13 @@
+# A single-node replica set, so transactions and change streams work.
+# Tests: MONGODB_TEST_URI="mongodb://127.0.0.1:27018/?directConnection=true" cargo test
+services:
+  mongodb:
+    image: mongo:8
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27018:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "try { rs.status().ok } catch (e) { rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'localhost:27017'}]}).ok }"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
