@@ -29,6 +29,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 
+use bson::Document as BsonDocument;
+
 use crate::error::Result;
 
 /// The variable that names the test deployment.
@@ -92,6 +94,39 @@ macro_rules! require_mongo {
             return Ok(());
         }
     };
+}
+
+/// Insert documents into a collection of the default connection exactly as given, for a test's
+/// data. Unlike `create()`, nothing is converted or filled in, so a test can store what another
+/// application wrote: numbers as strings, missing fields, soft deleted documents.
+///
+/// ```no_run
+/// use bson::doc;
+/// use laravel_mongodb::testing;
+///
+/// # async fn example() -> laravel::Result<()> {
+/// testing::insert("posts", [doc! { "title": "Hello", "views": "12" }]).await?;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// Fails outside an application, or when the documents can't be inserted.
+pub async fn insert(
+    collection: &str,
+    documents: impl IntoIterator<Item = BsonDocument>,
+) -> Result<()> {
+    let documents: Vec<BsonDocument> = documents.into_iter().collect();
+    if documents.is_empty() {
+        return Ok(());
+    }
+    crate::manager::connection(None)
+        .await?
+        .collection(collection)
+        .insert_many(documents)
+        .await?;
+    Ok(())
 }
 
 /// Drop the named connection's database, or `default`'s for `None`, as a test's cleanup.

@@ -291,7 +291,9 @@ Without `MONGODB_TEST_URI`, the database tests skip themselves, and the filter t
 
 Your own tests can use the same harness: `testing::use_test_database` points your application at
 a fresh database on `MONGODB_TEST_URI`, and `testing::run` runs a test in its scope and drops the
-database afterwards.
+database afterwards. `testing::insert` stores raw documents exactly as given, for data another
+application wrote (numbers as strings, missing fields), and `value::timestamp_to_bson` gives a
+`Timestamp` as a BSON date for them.
 
 ```rust
 use laravel_mongodb::{require_mongo, testing};
