@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Requires `laravel-rust` 0.1.2, whose `Store::prune` returns whether the store prunes itself.
+  The `mongodb` cache store returns `true`. With 0.1.0 of this crate, a fresh install picks up
+  `laravel-rust` 0.1.2 and fails to compile.
+
 - `testing::use_test_database`, `testing::run`, `testing::test_uri`,
   `testing::unique_database_name` and `require_mongo!`: the harness the crate's own tests use,
   for applications to test their documents against a throwaway database.

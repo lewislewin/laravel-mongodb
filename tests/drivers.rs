@@ -175,6 +175,26 @@ async fn cache_store_semantics() -> laravel::Result<()> {
         );
         store.force_release_lock("job").await?;
         assert_eq!(store.lock_owner("job").await?, None);
+
+        let past = laravel_mongodb::value::timestamp_to_bson(laravel::now().timestamp())
+            .saturating_add_millis(-60_000);
+        laravel_mongodb::testing::insert(
+            "custom_cache",
+            [bson::doc! { "_id": "stale", "value": "old", "expires_at": past }],
+        )
+        .await?;
+        assert!(store.prune().await?, "the store prunes itself");
+        let left = manager
+            .connection(None)?
+            .collection("custom_cache")
+            .count_documents(bson::doc! { "_id": "stale" })
+            .await?;
+        assert_eq!(left, 0, "expired values are deleted");
+        assert_eq!(
+            store.get("n").await?.as_deref(),
+            Some("2"),
+            "live values stay"
+        );
         Ok(())
     })
     .await

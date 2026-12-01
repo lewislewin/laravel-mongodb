@@ -245,10 +245,12 @@ impl Store for MongoStore {
             .collect())
     }
 
-    async fn prune(&self) -> Result<()> {
+    /// Delete expired values and locks now. Without `mongo:indexes`' TTL indexes, nothing else
+    /// removes them, so this is how the store prunes itself.
+    async fn prune(&self) -> Result<bool> {
         self.values.delete_many(expired()).await?;
         self.locks.delete_many(expired()).await?;
-        Ok(())
+        Ok(true)
     }
 
     async fn acquire_lock(&self, name: &str, owner: &str, ttl: Duration) -> Result<bool> {
