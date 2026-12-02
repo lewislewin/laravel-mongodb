@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 - Requires `laravel-rust` 0.1.2, whose `Store::prune` returns whether the store prunes itself.
   The `mongodb` cache store returns `true`. With 0.1.0 of this crate, a fresh install picks up

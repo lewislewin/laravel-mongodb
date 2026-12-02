@@ -2,7 +2,7 @@
 members = ["macros"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -27,7 +27,7 @@ exclude = ["/.github", "/docker-compose.yml"]
 name = "laravel_mongodb"
 
 [dependencies]
-laravel-mongodb-macros = { version = "=0.1.0", path = "macros" }
+laravel-mongodb-macros = { version = "=0.1.1", path = "macros" }
 laravel-rust = { version = "0.1.2", default-features = false }
 mongodb = { version = "3.10", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "dns-resolver"] }
 bson = { version = "3.1", features = ["serde"] }
