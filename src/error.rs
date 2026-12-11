@@ -61,6 +61,32 @@ impl DocumentNotFound {
     }
 }
 
+/// A whole-document write (a save, create or insert) of a type that declares only some of the
+/// stored fields (`#[document(partial)]`), which would drop the fields it doesn't declare.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error(
+    "`{collection}` documents are partial: {operation} would replace fields the type doesn't declare"
+)]
+pub struct PartialDocument {
+    /// The collection.
+    pub collection: &'static str,
+    /// The refused operation: `save`, `create` or `insert`.
+    pub operation: &'static str,
+}
+
+impl PartialDocument {
+    /// Refuse `operation` for `D` when it's partial.
+    pub(crate) fn check<D: crate::Document>(operation: &'static str) -> Result<()> {
+        if D::PARTIAL {
+            return Err(laravel::Error::from(Self {
+                collection: D::COLLECTION,
+                operation,
+            }));
+        }
+        Ok(())
+    }
+}
+
 /// A filter or write that couldn't be built, such as a value that can't be stored as BSON.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("invalid MongoDB query: {0}")]

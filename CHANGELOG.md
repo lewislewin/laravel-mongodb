@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- `transaction`, `transaction_on` and `in_transaction`: run a closure in a MongoDB transaction,
+  as Laravel's `DB::transaction()` does. Every document and query operation the closure awaits
+  joins it, a nested transaction joins the outer one, and a transient transaction error (a write
+  conflict) runs the closure again for up to two minutes. `TransientError` says whether an error
+  is one; it's implemented for `laravel::Error`.
+- `#[document(partial)]`, for a type that declares only some of a collection's fields: `save`,
+  `create`, `create_from` and `insert_many` aren't generated for it, and the generic operations
+  refuse it with `PartialDocument`. `Document::PARTIAL` says whether a type is partial.
+- `Query::cursor` reads every document before returning in a transaction, since a session's
+  cursor borrows the session.
+
 ## 0.1.1
 
 - Requires `laravel-rust` 0.1.2, whose `Store::prune` returns whether the store prunes itself.

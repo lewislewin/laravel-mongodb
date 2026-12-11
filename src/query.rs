@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use std::ops::{BitAnd, BitOr, Not};
 
 use bson::{Bson, Document as BsonDocument, doc};
-use futures_util::{Stream, StreamExt, TryStreamExt};
+use futures_util::{Stream, StreamExt};
 use laravel::pagination::{Paginator, current_page};
 
 use crate::document::{Document, Field, collection, now_bson};
@@ -374,10 +374,7 @@ impl<D: Document> Query<D> {
         let collection = collection::<D>().await?;
         let find = self.find_action(&collection)?;
         // The span covers every batch, not only the first.
-        traced(&collection, "find", async {
-            find.await?.try_collect().await
-        })
-        .await
+        crate::transaction::collect!(D, &collection, "find", find)
     }
 
     /// The matching documents.
@@ -395,15 +392,26 @@ impl<D: Document> Query<D> {
 
     /// Stream the matching documents without holding them all in memory.
     ///
+    /// In a transaction, the documents are read before the stream is returned: a session's
+    /// cursor borrows the session, which the transaction's other operations need.
+    ///
     /// # Errors
     ///
     /// Fails when the query can't start. Each item fails when its document doesn't fit `D`.
     pub async fn cursor(self) -> Result<impl Stream<Item = Result<D>> + Send + Unpin> {
+        if crate::transaction::in_transaction(D::CONNECTION) {
+            let documents = self.get_raw().await?;
+            return Ok(futures_util::stream::iter(documents)
+                .map(D::from_document)
+                .left_stream());
+        }
         let collection = collection::<D>().await?;
         let find = self.find_action(&collection)?;
         // The span covers the first batch; later batches load as the stream is read.
         let cursor = traced(&collection, "find", find.into_future()).await?;
-        Ok(cursor.map(|document| D::from_document(document?)))
+        Ok(cursor
+            .map(|document| D::from_document(document?))
+            .right_stream())
     }
 
     /// The first matching document.
@@ -444,7 +452,7 @@ impl<D: Document> Query<D> {
     pub async fn count(&self) -> Result<u64> {
         let collection = collection::<D>().await?;
         let count = collection.count_documents(self.to_filter()?);
-        traced(&collection, "aggregate", count.into_future()).await
+        crate::transaction::run!(D, &collection, "aggregate", count)
     }
 
     /// Whether any document matches.
@@ -457,9 +465,7 @@ impl<D: Document> Query<D> {
         let find = collection
             .find_one(self.to_filter()?)
             .projection(doc! { "_id": 1 });
-        Ok(traced(&collection, "find", find.into_future())
-            .await?
-            .is_some())
+        Ok(crate::transaction::run!(D, &collection, "find", find)?.is_some())
     }
 
     /// Whether no document matches.
@@ -496,7 +502,7 @@ impl<D: Document> Query<D> {
     pub async fn distinct<T: MongoValue>(&self, field: Field<D, T>) -> Result<Vec<T>> {
         let collection = collection::<D>().await?;
         let distinct = collection.distinct(field.name(), self.to_filter()?);
-        let values = traced(&collection, "distinct", distinct.into_future()).await?;
+        let values = crate::transaction::run!(D, &collection, "distinct", distinct)?;
         values.into_iter().map(T::from_bson).collect()
     }
 
@@ -507,10 +513,9 @@ impl<D: Document> Query<D> {
         ];
         let collection = collection::<D>().await?;
         let aggregate = collection.aggregate(pipeline);
-        let first = traced(&collection, "aggregate", async {
-            aggregate.await?.try_next().await
-        })
-        .await?;
+        let first = crate::transaction::collect!(D, &collection, "aggregate", aggregate)?
+            .into_iter()
+            .next();
         Ok(match first {
             Some(mut document) => document
                 .remove("value")
@@ -596,14 +601,10 @@ impl<D: Document> Query<D> {
         if let Some(deleted_at) = D::DELETED_AT {
             let update =
                 collection.update_many(filter, doc! { "$set": { deleted_at: now_bson() } });
-            return Ok(traced(&collection, "update", update.into_future())
-                .await?
-                .modified_count);
+            return Ok(crate::transaction::run!(D, &collection, "update", update)?.modified_count);
         }
         let delete = collection.delete_many(filter);
-        Ok(traced(&collection, "delete", delete.into_future())
-            .await?
-            .deleted_count)
+        Ok(crate::transaction::run!(D, &collection, "delete", delete)?.deleted_count)
     }
 
     /// Delete the matching documents for good, even with soft deletes.
@@ -614,9 +615,7 @@ impl<D: Document> Query<D> {
     pub async fn force_delete(self) -> Result<u64> {
         let collection = collection::<D>().await?;
         let delete = collection.delete_many(self.to_filter()?);
-        Ok(traced(&collection, "delete", delete.into_future())
-            .await?
-            .deleted_count)
+        Ok(crate::transaction::run!(D, &collection, "delete", delete)?.deleted_count)
     }
 
     /// Restore the matching soft deleted documents.
@@ -631,9 +630,7 @@ impl<D: Document> Query<D> {
         let filter = self.only_trashed().to_filter()?;
         let collection = collection::<D>().await?;
         let update = collection.update_many(filter, doc! { "$set": { deleted_at: Bson::Null } });
-        Ok(traced(&collection, "update", update.into_future())
-            .await?
-            .modified_count)
+        Ok(crate::transaction::run!(D, &collection, "update", update)?.modified_count)
     }
 
     /// Update every matching document:

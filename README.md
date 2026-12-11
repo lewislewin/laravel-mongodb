@@ -69,6 +69,7 @@ MONGODB_URI=mongodb://127.0.0.1:27017 MONGODB_DATABASE=blog cargo run -- serve
 | `$post->update(['title' => 'New'])` | `post.update().title("New").await?` |
 | `$post->increment('views')` / `push('tags', 'x')` | `post.update().increment(Post::views, 1).push(Post::tags, "x").await?` |
 | `$post->save()` | `post.save().await?` |
+| `DB::transaction(fn () => ...)` | `transaction(\|\| async { ... }).await?` |
 | `$post->delete()` with `SoftDeletes` | `#[document(soft_deletes)]`, then `post.delete().await?` |
 | `Post::paginate(15)` | `Post::query().paginate(15).await?` (same JSON shape) |
 | `Post::with('author')->get()` | `Post::query().with_one::<User, _>(Post::author_id).await?` |
@@ -172,6 +173,45 @@ post.update().title("New").push(Post::tags, "mongo").await?;   // atomic, refres
 post.title = "Changed".into(); post.save().await?;            // replace the whole document
 post.delete().await?;  post.restore().await?;  post.force_delete().await?;  post.refresh().await?;
 Post::insert_many(posts).await?;  Post::destroy([id1, id2]).await?;
+```
+
+### Transactions
+
+`transaction` runs a closure the way Laravel's `DB::transaction()` does: every operation it
+awaits runs in one MongoDB transaction, committed when it returns `Ok` and aborted when it
+returns `Err`. A write conflict or a stepped-down primary runs the closure again, for up to two
+minutes, so it must be safe to repeat. Transactions need a replica set.
+
+```rust
+use laravel_mongodb::transaction;
+
+transaction(|| async {
+    Account::query().filter(Account::id.eq(from)).update().increment(Account::balance, -amount).await?;
+    Account::query().filter(Account::id.eq(to)).update().increment(Account::balance, amount).await?;
+    Ok::<_, laravel::Error>(())
+})
+.await?;
+```
+
+The transaction belongs to the task: `tokio::spawn`ed work runs outside it. A transaction
+inside another on the same connection joins it. `transaction_on(Some("name"), ..)` uses another
+connection, and `in_transaction(None)` says whether the task is in one.
+
+### Partial documents
+
+A collection another application owns often holds more than a type needs to read. Mark such a
+type `#[document(partial)]`: it reads and updates field by field as usual, but `save`, `create`
+and `insert_many` aren't generated for it, since storing it whole would drop the fields it
+doesn't declare.
+
+```rust
+#[document(collection = "accounts", partial)]
+pub struct AccountBalance {
+    pub id: ObjectId,
+    pub balance: i64,
+}
+
+balance.update().balance(25).await?;   // sets `balance`, keeps every other field
 ```
 
 ### Forms

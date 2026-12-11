@@ -17,6 +17,7 @@ struct Options {
     connection: Option<String>,
     route_parameter: Option<String>,
     soft_deletes: bool,
+    partial: bool,
     embedded: bool,
     serialize: bool,
     indexes: Vec<CompoundIndex>,
@@ -95,6 +96,7 @@ fn parse_options(args: TokenStream) -> syn::Result<Options> {
             }
             ("soft_deletes", Meta::Path(_)) => options.soft_deletes = true,
             ("embedded", Meta::Path(_)) => options.embedded = true,
+            ("partial", Meta::Path(_)) => options.partial = true,
             ("index" | "unique_index", Meta::List(list)) => {
                 let keys = Punctuated::<LitStr, Token![,]>::parse_terminated
                     .parse2(list.tokens.clone())?;
@@ -110,7 +112,7 @@ fn parse_options(args: TokenStream) -> syn::Result<Options> {
                 return Err(syn::Error::new_spanned(
                     meta,
                     "expected `collection = \"..\"`, `connection = \"..\"`, `route_parameter = \"..\"`, \
-                     `soft_deletes`, `embedded`, `serialize = false`, `index(..)` or `unique_index(..)`",
+                     `soft_deletes`, `partial`, `embedded`, `serialize = false`, `index(..)` or `unique_index(..)`",
                 ));
             }
         }
@@ -573,6 +575,36 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> syn::Result<Token
     let update_doc = format!("Changes to a `{name_text}`. Await them to apply them atomically.");
 
     let registration_name = &name_text;
+    let partial = options.partial;
+    // A partial document declares only some of the stored fields, so nothing that writes the
+    // whole document is generated for it: storing it would drop the fields it doesn't declare.
+    let whole_writes = if options.partial {
+        quote! {}
+    } else {
+        quote! {
+            /// Start building a new document.
+            pub fn create() -> #create {
+                #create(::laravel_mongodb::__private::ops::create())
+            }
+
+            /// Create a document from a struct that fills it, such as a validated form.
+            pub async fn create_from(fill: impl ::laravel_mongodb::Fill<Self>) -> ::laravel_mongodb::Result<Self> {
+                ::laravel_mongodb::__private::ops::create_from(fill).await
+            }
+
+            /// Insert complete documents as they are, and return how many were inserted.
+            pub async fn insert_many(
+                documents: impl ::core::iter::IntoIterator<Item = Self>,
+            ) -> ::laravel_mongodb::Result<u64> {
+                ::laravel_mongodb::__private::ops::insert_many(documents).await
+            }
+
+            /// Store every field as it is now, inserting the document if it isn't stored yet.
+            pub async fn save(&mut self) -> ::laravel_mongodb::Result<()> {
+                ::laravel_mongodb::__private::ops::save(self).await
+            }
+        }
+    };
 
     Ok(quote! {
         #input
@@ -624,22 +656,7 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> syn::Result<Token
                 ::laravel_mongodb::__private::ops::count::<Self>().await
             }
 
-            /// Start building a new document.
-            pub fn create() -> #create {
-                #create(::laravel_mongodb::__private::ops::create())
-            }
-
-            /// Create a document from a struct that fills it, such as a validated form.
-            pub async fn create_from(fill: impl ::laravel_mongodb::Fill<Self>) -> ::laravel_mongodb::Result<Self> {
-                ::laravel_mongodb::__private::ops::create_from(fill).await
-            }
-
-            /// Insert complete documents as they are, and return how many were inserted.
-            pub async fn insert_many(
-                documents: impl ::core::iter::IntoIterator<Item = Self>,
-            ) -> ::laravel_mongodb::Result<u64> {
-                ::laravel_mongodb::__private::ops::insert_many(documents).await
-            }
+            #whole_writes
 
             /// Delete the documents with these keys, and return how many were deleted.
             pub async fn destroy<V: ::laravel_mongodb::IntoValue<#key_ty>>(
@@ -672,10 +689,6 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> syn::Result<Token
                 #update(::laravel_mongodb::__private::ops::update(self))
             }
 
-            /// Store every field as it is now, inserting the document if it isn't stored yet.
-            pub async fn save(&mut self) -> ::laravel_mongodb::Result<()> {
-                ::laravel_mongodb::__private::ops::save(self).await
-            }
 
             /// Delete the document, or mark it deleted when it has soft deletes. Returns whether
             /// it was stored.
@@ -721,6 +734,7 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> syn::Result<Token
             const INDEXES: &'static [::laravel_mongodb::__private::IndexSpec] = &[#(#indexes),*];
             const PASSWORD_FIELD: ::core::option::Option<&'static str> = #password;
             const REMEMBER_TOKEN_FIELD: ::core::option::Option<&'static str> = #remember;
+            const PARTIAL: bool = #partial;
 
             fn key(&self) -> &#key_ty {
                 &self.#key_ident

@@ -79,6 +79,7 @@ pub mod serde_helpers;
 pub mod session;
 pub mod telemetry;
 pub mod testing;
+pub mod transaction;
 pub mod validation;
 pub mod value;
 pub mod write;
@@ -88,11 +89,12 @@ pub use mongodb;
 
 pub use crate::config::{MongoConfig, MongoConnection};
 pub use crate::document::{Document, Field, Key};
-pub use crate::error::{DocumentError, DocumentNotFound, Result};
+pub use crate::error::{DocumentError, DocumentNotFound, PartialDocument, Result};
 pub use crate::manager::{Connection, MongoManager, connection};
 pub use crate::provider::MongoServiceProvider;
 pub use crate::query::{Filter, Query, Sort};
 pub use crate::relations::Relations;
+pub use crate::transaction::{TransientError, in_transaction, transaction, transaction_on};
 pub use crate::value::{FillValue, IntoValue, MongoValue};
 pub use crate::write::{Create, Fill, MassUpdate, Update, Values};
 
