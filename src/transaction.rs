@@ -188,13 +188,18 @@ macro_rules! run {
     ($document:ty, $collection:expr, $operation:expr, $action:expr) => {{
         let action = $action;
         match $crate::transaction::current(<$document as $crate::Document>::CONNECTION) {
+            // Boxed, so an operation outside a transaction, the usual case, doesn't carry the
+            // session's state in its future.
             Some(session) => {
-                let mut session = session.lock().await;
-                $crate::telemetry::traced(
-                    $collection,
-                    $operation,
-                    ::std::future::IntoFuture::into_future(action.session(&mut *session)),
-                )
+                ::std::boxed::Box::pin(async {
+                    let mut session = session.lock().await;
+                    $crate::telemetry::traced(
+                        $collection,
+                        $operation,
+                        ::std::future::IntoFuture::into_future(action.session(&mut *session)),
+                    )
+                    .await
+                })
                 .await
             }
             None => {
@@ -217,10 +222,13 @@ macro_rules! collect {
         let action = $action;
         match $crate::transaction::current(<$document as $crate::Document>::CONNECTION) {
             Some(session) => {
-                let mut session = session.lock().await;
-                $crate::telemetry::traced($collection, $operation, async {
-                    let mut cursor = action.session(&mut *session).await?;
-                    cursor.stream(&mut *session).try_collect::<Vec<_>>().await
+                ::std::boxed::Box::pin(async {
+                    let mut session = session.lock().await;
+                    $crate::telemetry::traced($collection, $operation, async {
+                        let mut cursor = action.session(&mut *session).await?;
+                        cursor.stream(&mut *session).try_collect::<Vec<_>>().await
+                    })
+                    .await
                 })
                 .await
             }
