@@ -58,6 +58,11 @@ pub trait Document: Clone + Send + Sync + Sized + 'static {
     const PASSWORD_FIELD: Option<&'static str> = None;
     /// The stored name of the remember token field, for [`MongoUsers`](crate::auth::MongoUsers).
     const REMEMBER_TOKEN_FIELD: Option<&'static str> = None;
+    /// Whether the type declares only some of the stored fields (`#[document(partial)]`), as when
+    /// it reads a collection another application owns. Such a type can be read and updated field
+    /// by field, but never stored whole: `save`, `create` and `insert_many` aren't generated for
+    /// it, and the generic operations refuse it.
+    const PARTIAL: bool = false;
 
     /// The document's `_id`.
     fn key(&self) -> &Self::Key;
@@ -379,10 +384,8 @@ pub(crate) fn key_filter<D: Document>(key: &D::Key) -> Result<BsonDocument> {
 /// document, so they need no import: `Post::find(id)`, `post.delete()`.
 #[doc(hidden)]
 pub mod ops {
-    use std::future::IntoFuture as _;
 
     use super::*;
-    use crate::telemetry::traced;
 
     pub fn query<D: Document>() -> Query<D> {
         Query::new()
@@ -432,6 +435,7 @@ pub mod ops {
     }
 
     pub async fn insert_many<D: Document>(documents: impl IntoIterator<Item = D>) -> Result<u64> {
+        crate::error::PartialDocument::check::<D>("insert")?;
         let documents = documents
             .into_iter()
             .map(|document| document.to_document())
@@ -441,7 +445,7 @@ pub mod ops {
         }
         let collection = collection::<D>().await?;
         let insert = collection.insert_many(documents);
-        let inserted = traced(&collection, "insert", insert.into_future()).await?;
+        let inserted = crate::transaction::run!(D, &collection, "insert", insert)?;
         Ok(inserted.inserted_ids.len() as u64)
     }
 
@@ -461,20 +465,16 @@ pub mod ops {
     pub async fn truncate<D: Document>() -> Result<()> {
         let collection = collection::<D>().await?;
         let delete = collection.delete_many(doc! {});
-        traced(&collection, "delete", delete.into_future()).await?;
+        crate::transaction::run!(D, &collection, "delete", delete)?;
         Ok(())
     }
 
     pub async fn aggregate<D: Document>(
         pipeline: impl IntoIterator<Item = BsonDocument>,
     ) -> Result<Vec<BsonDocument>> {
-        use futures_util::TryStreamExt;
         let collection = collection::<D>().await?;
         let aggregate = collection.aggregate(pipeline);
-        traced(&collection, "aggregate", async {
-            aggregate.await?.try_collect().await
-        })
-        .await
+        crate::transaction::collect!(D, &collection, "aggregate", aggregate)
     }
 
     pub fn update<D: Document>(document: &mut D) -> Update<'_, D> {
@@ -482,6 +482,7 @@ pub mod ops {
     }
 
     pub async fn save<D: Document>(document: &mut D) -> Result<()> {
+        crate::error::PartialDocument::check::<D>("save")?;
         let mut stored = document.to_document()?;
         if let Some(updated_at) = D::UPDATED_AT {
             stored.insert(updated_at, now_bson());
@@ -489,7 +490,7 @@ pub mod ops {
         let filter = key_filter::<D>(document.key())?;
         let collection = collection::<D>().await?;
         let replace = collection.replace_one(filter, stored.clone()).upsert(true);
-        traced(&collection, "update", replace.into_future()).await?;
+        crate::transaction::run!(D, &collection, "update", replace)?;
         *document = D::from_document(stored)?;
         Ok(())
     }
@@ -501,7 +502,7 @@ pub mod ops {
             let update = collection
                 .find_one_and_update(filter, doc! { "$set": { deleted_at: now_bson() } })
                 .return_document(mongodb::options::ReturnDocument::After);
-            let found = traced(&collection, "findAndModify", update.into_future()).await?;
+            let found = crate::transaction::run!(D, &collection, "findAndModify", update)?;
             return match found {
                 Some(found) => {
                     *document = D::from_document(found)?;
@@ -511,20 +512,14 @@ pub mod ops {
             };
         }
         let delete = collection.delete_one(filter);
-        Ok(traced(&collection, "delete", delete.into_future())
-            .await?
-            .deleted_count
-            > 0)
+        Ok(crate::transaction::run!(D, &collection, "delete", delete)?.deleted_count > 0)
     }
 
     pub async fn force_delete<D: Document>(document: &D) -> Result<bool> {
         let filter = key_filter::<D>(document.key())?;
         let collection = collection::<D>().await?;
         let delete = collection.delete_one(filter);
-        Ok(traced(&collection, "delete", delete.into_future())
-            .await?
-            .deleted_count
-            > 0)
+        Ok(crate::transaction::run!(D, &collection, "delete", delete)?.deleted_count > 0)
     }
 
     pub async fn restore<D: Document>(document: &mut D) -> Result<bool> {
@@ -536,7 +531,7 @@ pub mod ops {
         let update = collection
             .find_one_and_update(filter, doc! { "$set": { deleted_at: Bson::Null } })
             .return_document(mongodb::options::ReturnDocument::After);
-        let found = traced(&collection, "findAndModify", update.into_future()).await?;
+        let found = crate::transaction::run!(D, &collection, "findAndModify", update)?;
         match found {
             Some(found) => {
                 *document = D::from_document(found)?;
